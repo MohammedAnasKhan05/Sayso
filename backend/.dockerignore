@@ -1,0 +1,36 @@
+# Secrets & environment files
+.env
+*.env
+*.env.*
+!.env.example
+
+# Virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local databases, backups, and audio artifacts
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.wav
+backups/
+
+# Local ML caches / model weights
+.cache/
+huggingface/
+models/
+
+# Tests, scripts & dev docs
+tests/
+scripts/
+requirements.txt
+*.md
+.git/
+.gitignore

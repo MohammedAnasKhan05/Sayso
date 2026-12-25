@@ -1,0 +1,21 @@
+# Core API & Database
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+sqlalchemy>=2.0.36
+pymongo[srv]>=4.10.0
+pydantic>=2.10.0
+pydantic-settings>=2.6.0
+python-dotenv>=1.0.1
+python-multipart>=0.0.17
+tzdata>=2024.2
+
+# AI Services
+google-genai>=1.0.0
+faster-whisper>=1.1.0
+soundfile>=0.12.1
+numpy>=1.26.0
+qwen-tts>=0.1.0
+
+# Testing
+pytest>=8.3.0
+httpx>=0.28.0

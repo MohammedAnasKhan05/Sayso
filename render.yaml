@@ -1,0 +1,75 @@
+services:
+  # ---------------------------------------------------------------------------
+  # Backend: FastAPI (Docker Web Service on Render Free — 512 MB RAM)
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: sayso-backend
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: APP_TIMEZONE
+        value: Asia/Kolkata
+      - key: INFERENCE_MODE
+        value: remote
+      - key: HF_SPACE_ID
+        value: MohammedAnasKhan005/sayso-inference
+      - key: HF_SPACE_URL
+        value: https://mohammedanaskhan005-sayso-inference.hf.space
+      - key: HF_REQUEST_TIMEOUT_SECONDS
+        value: "120"
+      - key: HF_HEALTH_TIMEOUT_SECONDS
+        value: "15"
+      - key: WHISPER_PRELOAD_ON_STARTUP
+        value: "false"
+      - key: TTS_PRELOAD_ON_STARTUP
+        value: "false"
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: MONGODB_DB_NAME
+        value: promisetracker
+      - key: DATABASE_SSL_MODE
+        value: require
+      - key: TTS_SPEAKER
+        value: Ryan
+      - key: TTS_LANGUAGE
+        value: English
+      # Supply these secrets in the Render Dashboard (never commit to Git)
+      - key: HF_TOKEN
+        sync: false
+      - key: INFERENCE_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      # Set to exact Render Static Site origin, e.g. https://sayso-frontend.onrender.com
+      - key: CORS_ORIGINS
+        sync: false
+
+  # ---------------------------------------------------------------------------
+  # Frontend: React + Vite (Render Static Site — Free CDN, no sleep)
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: sayso-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeploy: true
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
+        fromService:
+          type: web
+          name: sayso-backend
+          envVarKey: RENDER_EXTERNAL_URL

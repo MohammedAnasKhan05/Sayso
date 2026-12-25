@@ -1,0 +1,32 @@
+# Environments & secrets
+.env
+*.env.local
+backend/.venv/
+.venv/
+*.db-wal
+*.db-shm
+backend/backups/
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Database & generated audio
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+*.wav
+backend/backups/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
