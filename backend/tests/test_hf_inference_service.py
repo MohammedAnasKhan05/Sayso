@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.schemas import TranscriptionResponse
+from app.services.auth_service import get_current_user
 from app.services.hf_inference_service import (
     HFAuthError,
     HFConfigError,
@@ -336,55 +337,61 @@ def test_fastapi_routes_use_remote_service_without_loading_local_models():
         whisper_preload_on_startup=True,
         tts_preload_on_startup=True,
     )
-    with (
-        patch("app.main.init_db"),
-        patch("app.main.get_settings", return_value=remote_settings),
-        patch("app.routers.voice.get_settings", return_value=remote_settings),
-        patch("app.routers.health.get_settings", return_value=remote_settings),
-        patch("app.main.speech_service.load_model") as local_w_load,
-        patch("app.main.tts_service.load_model") as local_t_load,
-        patch("app.routers.voice.speech_service.transcribe_bytes") as local_w_run,
-        patch("app.routers.voice.tts_service.synthesize_wav") as local_t_run,
-        patch(
-            "app.routers.voice.hf_inference_service.transcribe_bytes",
-            return_value=TranscriptionResponse(text="Call Alex Friday", language="en", segments=[]),
-        ) as remote_tr,
-        patch("app.routers.voice.hf_inference_service.synthesize_wav", return_value=FAKE_WAV) as remote_sy,
-        patch(
-            "app.routers.health.hf_inference_service.health",
-            return_value={
-                "whisper": {"status": "ready", "detail": "Remote HF Space", "loaded": True},
-                "tts": {"status": "ready", "detail": "Remote HF Space", "loaded": True},
-            },
-        ),
-    ):
-        with TestClient(app) as client:
-            assert local_w_load.call_count == 0
-            assert local_t_load.call_count == 0
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=1, name="Test User", email="test@example.com"
+    )
+    try:
+        with (
+            patch("app.main.init_db"),
+            patch("app.main.get_settings", return_value=remote_settings),
+            patch("app.routers.voice.get_settings", return_value=remote_settings),
+            patch("app.routers.health.get_settings", return_value=remote_settings),
+            patch("app.main.speech_service.load_model") as local_w_load,
+            patch("app.main.tts_service.load_model") as local_t_load,
+            patch("app.routers.voice.speech_service.transcribe_bytes") as local_w_run,
+            patch("app.routers.voice.tts_service.synthesize_wav") as local_t_run,
+            patch(
+                "app.routers.voice.hf_inference_service.transcribe_bytes",
+                return_value=TranscriptionResponse(text="Call Alex Friday", language="en", segments=[]),
+            ) as remote_tr,
+            patch("app.routers.voice.hf_inference_service.synthesize_wav", return_value=FAKE_WAV) as remote_sy,
+            patch(
+                "app.routers.health.hf_inference_service.health",
+                return_value={
+                    "whisper": {"status": "ready", "detail": "Remote HF Space", "loaded": True},
+                    "tts": {"status": "ready", "detail": "Remote HF Space", "loaded": True},
+                },
+            ),
+        ):
+            with TestClient(app) as client:
+                assert local_w_load.call_count == 0
+                assert local_t_load.call_count == 0
 
-            tr = client.post(
-                "/api/voice/transcribe",
-                files={"file": ("clip.wav", b"RIFF" + b"\x00" * 512, "audio/wav")},
-            )
-            assert tr.status_code == 200
-            assert tr.json()["text"] == "Call Alex Friday"
-            assert remote_tr.call_count == 1
-            assert local_w_run.call_count == 0
+                tr = client.post(
+                    "/api/voice/transcribe",
+                    files={"file": ("clip.wav", b"RIFF" + b"\x00" * 512, "audio/wav")},
+                )
+                assert tr.status_code == 200
+                assert tr.json()["text"] == "Call Alex Friday"
+                assert remote_tr.call_count == 1
+                assert local_w_run.call_count == 0
 
-            sp = client.post("/api/voice/speak", json={"text": "Saved!", "speaker": "Ryan"})
-            assert sp.status_code == 200
-            assert sp.headers["content-type"] == "audio/wav"
-            assert sp.content == FAKE_WAV
-            assert remote_sy.call_count == 1
-            assert local_t_run.call_count == 0
+                sp = client.post("/api/voice/speak", json={"text": "Saved!", "speaker": "Ryan"})
+                assert sp.status_code == 200
+                assert sp.headers["content-type"] == "audio/wav"
+                assert sp.content == FAKE_WAV
+                assert remote_sy.call_count == 1
+                assert local_t_run.call_count == 0
 
-            hl = client.get("/api/health")
-            assert hl.status_code == 200
-            assert hl.json()["whisper"]["status"] == "ready"
-            assert hl.json()["tts"]["status"] == "ready"
+                hl = client.get("/api/health")
+                assert hl.status_code == 200
+                assert hl.json()["whisper"]["status"] == "ready"
+                assert hl.json()["tts"]["status"] == "ready"
 
-            # Quota exhaustion returns 503 with Retry-After
-            remote_sy.side_effect = HFQuotaExceededError("Quota exceeded")
-            sp_q = client.post("/api/voice/speak", json={"text": "Again", "speaker": "Ryan"})
-            assert sp_q.status_code == 503
-            assert sp_q.headers.get("retry-after") == "5"
+                # Quota exhaustion returns 503 with Retry-After
+                remote_sy.side_effect = HFQuotaExceededError("Quota exceeded")
+                sp_q = client.post("/api/voice/speak", json={"text": "Again", "speaker": "Ryan"})
+                assert sp_q.status_code == 503
+                assert sp_q.headers.get("retry-after") == "5"
+    finally:
+        app.dependency_overrides.clear()

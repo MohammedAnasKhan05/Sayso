@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.database import init_db
-from app.routers import commitments, conversation, health, voice
+from app.routers import auth, commitments, conversation, health, voice
 from app.services.mongodb_service import mongodb_service
 from app.services.speech_service import speech_service
 from app.services.tts_service import tts_service
@@ -71,6 +71,7 @@ app.add_middleware(
 )
 
 app.include_router(health.router)
+app.include_router(auth.router)
 app.include_router(voice.router)
 app.include_router(conversation.router)
 app.include_router(commitments.router)

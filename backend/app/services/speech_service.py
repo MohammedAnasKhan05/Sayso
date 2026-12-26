@@ -25,6 +25,35 @@ class EmptyAudioError(SpeechServiceError):
 class SpeechService:
     """Singleton wrapper around faster-whisper WhisperModel."""
 
+    @staticmethod
+    def _detect_suffix(audio_bytes: bytes, filename: str) -> str:
+        """Detect actual container format from magic bytes before falling back to filename."""
+        header = audio_bytes[:16]
+        if header.startswith(b"RIFF") and header[8:12] == b"WAVE":
+            return ".wav"
+        if header.startswith(b"\x1a\x45\xdf\xa3"):
+            return ".webm"
+        if header.startswith(b"OggS"):
+            return ".ogg"
+        if header.startswith(b"fLaC"):
+            return ".flac"
+        if len(header) >= 8 and header[4:8] == b"ftyp":
+            return ".m4a"
+        if header.startswith(b"ID3") or (len(header) >= 2 and header[0] == 0xFF and (header[1] & 0xE0) == 0xE0):
+            return ".mp3"
+        return Path(filename or "audio.webm").suffix or ".webm"
+
+    @staticmethod
+    def _is_invalid_audio_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return (
+            "1094995529" in msg
+            or "invalid data found" in msg
+            or "end of file" in msg
+            or exc.__class__.__name__ in {"InvalidDataError", "EOFError", "ValueError"}
+            and ("av" in type(exc).__module__ or "decode" in msg or "invalid data" in msg)
+        )
+
     def __init__(self) -> None:
         self._model = None
         self._load_lock = threading.Lock()
@@ -82,7 +111,7 @@ class SpeechService:
         self.load_model()
         assert self._model is not None
 
-        suffix = Path(filename or "audio.webm").suffix or ".webm"
+        suffix = self._detect_suffix(audio_bytes, filename)
         tmp_path: Optional[str] = None
         t0 = time.perf_counter()
         try:
@@ -118,8 +147,9 @@ class SpeechService:
                 )
 
             logger.info(
-                "Whisper transcribed %d bytes in %.2fs (lang=%s, chars=%d)",
+                "Whisper transcribed %d bytes (%s) in %.2fs (lang=%s, chars=%d)",
                 len(audio_bytes),
+                suffix,
                 time.perf_counter() - t0,
                 getattr(info, "language", None),
                 len(full_text),
@@ -143,6 +173,19 @@ class SpeechService:
         except EmptyAudioError:
             raise
         except Exception as exc:
+            if self._is_invalid_audio_error(exc):
+                logger.warning(
+                    "Invalid/corrupted audio upload: name=%s detected_suffix=%s size=%d header_hex=%s err=%s",
+                    filename,
+                    suffix,
+                    len(audio_bytes),
+                    audio_bytes[:16].hex(),
+                    exc,
+                )
+                raise EmptyAudioError(
+                    "The audio recording could not be decoded (incomplete or corrupted audio data). "
+                    "Please record again and speak for at least one second."
+                ) from exc
             logger.exception("Whisper transcription error.")
             raise SpeechServiceError(f"Speech recognition failed: {exc}") from exc
         finally:

@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     database_max_overflow: int = 2
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
+    # Authentication (per-user data isolation)
+    auth_secret_key: str = ""
+    auth_token_expire_hours: int = 168  # 7 days
+
     # MongoDB Atlas (conversations & agent_context)
     mongodb_uri: str = ""
     mongodb_username: str = ""

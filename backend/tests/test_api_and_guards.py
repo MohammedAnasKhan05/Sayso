@@ -10,8 +10,10 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.main import app
+from app.models import User
 from app.schemas import CommitmentCreate, ExtractedCommitmentFields, IntentType, ReasoningResult
 from app.services import commitment_service
+from app.services.auth_service import get_current_user, hash_password
 from app.services.commitment_service import CommitmentDatabaseError
 from app.services.conversation_service import pending_store
 from app.services.reasoning_service import ReasoningServiceError
@@ -36,22 +38,39 @@ def test_db():
 
 
 @pytest.fixture()
-def client(test_db):
+def test_user(test_db):
+    user = User(
+        name="Test User",
+        email="tester@example.com",
+        password_hash=hash_password("secret123"),
+    )
+    test_db.add(user)
+    test_db.commit()
+    test_db.refresh(user)
+    return user
+
+
+@pytest.fixture()
+def client(test_db, test_user):
     def override_get_db():
         try:
             yield test_db
         finally:
             pass
 
+    def override_get_current_user():
+        return test_user
+
     app.dependency_overrides[get_db] = override_get_db
-    pending_store.clear("test-session")
-    pending_store.clear("default")
+    app.dependency_overrides[get_current_user] = override_get_current_user
+    pending_store.clear(f"u{test_user.id}:test-session")
+    pending_store.clear(f"u{test_user.id}:default")
     with patch("app.main.init_db"):
         with TestClient(app) as c:
             yield c
     app.dependency_overrides.clear()
-    pending_store.clear("test-session")
-    pending_store.clear("default")
+    pending_store.clear(f"u{test_user.id}:test-session")
+    pending_store.clear(f"u{test_user.id}:default")
 
 
 def test_health_endpoint_includes_mongodb(client):
@@ -64,7 +83,7 @@ def test_health_endpoint_includes_mongodb(client):
     assert "gemini" in body and "whisper" in body and "tts" in body
 
 
-def test_commitments_crud_and_complete(client, test_db):
+def test_commitments_crud_and_complete(client, test_db, test_user):
     created = commitment_service.create_commitment(
         test_db,
         CommitmentCreate(
@@ -74,6 +93,7 @@ def test_commitments_crud_and_complete(client, test_db):
             priority="high",
             status="pending",
         ),
+        user_id=test_user.id,
     )
 
     assert len(client.get("/api/commitments").json()) == 1
@@ -194,10 +214,11 @@ def test_user_changes_deadline_mid_confirmation(client):
     assert res3.json()["commitment"]["deadline"] == "2026-12-28"
 
 
-def test_list_and_complete_via_conversation(client, test_db):
+def test_list_and_complete_via_conversation(client, test_db, test_user):
     created = commitment_service.create_commitment(
         test_db,
         CommitmentCreate(title="Review PR", deadline="2026-12-26", priority="high", status="pending"),
+        user_id=test_user.id,
     )
     list_turn = ReasoningResult(
         intent=IntentType.LIST_COMMITMENTS,
@@ -370,6 +391,32 @@ def test_empty_audio_transcribe_handled_gracefully(client):
     )
     assert res.status_code == 422
     assert "empty" in res.json()["detail"].lower()
+
+
+def test_corrupt_webm_audio_returns_422_and_detects_magic_bytes(client):
+    from app.services.speech_service import SpeechService
+
+    assert SpeechService._detect_suffix(b"RIFF\x00\x00\x00\x00WAVEfmt ", "recording.webm") == ".wav"
+    assert SpeechService._detect_suffix(b"\x1a\x45\xdf\xa3" + b"\x00" * 12, "audio.bin") == ".webm"
+    assert SpeechService._detect_suffix(b"OggS" + b"\x00" * 12, "recording.webm") == ".ogg"
+    assert SpeechService._detect_suffix(b"\x00\x00\x00\x1cftypM4A ", "recording.webm") == ".m4a"
+
+    fake_model = type(
+        "FakeWhisper",
+        (),
+        {
+            "transcribe": lambda *args, **kwargs: (_ for _ in ()).throw(
+                RuntimeError("[Errno 1094995529] Invalid data found when processing input: 'tmp.webm'")
+            )
+        },
+    )()
+    with patch("app.services.speech_service.speech_service._model", fake_model):
+        res = client.post(
+            "/api/voice/transcribe",
+            files={"file": ("bad.webm", b"not-a-valid-webm-container" * 20, "audio/webm")},
+        )
+    assert res.status_code == 422
+    assert "could not be decoded" in res.json()["detail"].lower()
 
 
 def test_clarification_then_confirmation_flow(client):

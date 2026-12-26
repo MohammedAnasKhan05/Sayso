@@ -1,14 +1,16 @@
-import { Volume2 } from 'lucide-react'
-import { SUPPORTED_SPEAKERS, type AppSettings, type SpeakerName } from '../types'
+import { LogOut, User, Volume2 } from 'lucide-react'
+import { SUPPORTED_SPEAKERS, type AppSettings, type SpeakerName, type UserProfile } from '../types'
 import { OriginMenu } from './ui/OriginMenu'
 import { ToggleSquash } from './ui/ToggleSquash'
 
 interface SettingsViewProps {
   settings: AppSettings
   onChange: (patch: Partial<AppSettings>) => void
+  user: UserProfile
+  onLogout: () => void
 }
 
-export function SettingsView({ settings, onChange }: SettingsViewProps) {
+export function SettingsView({ settings, onChange, user, onLogout }: SettingsViewProps) {
   return (
     <div className="mx-auto max-w-2xl space-y-6 animate-fade-in-up">
       <div className="border-b border-muted pb-5">
@@ -19,6 +21,27 @@ export function SettingsView({ settings, onChange }: SettingsViewProps) {
           Adjust how Sayso speaks, confirms actions, and displays your commitments.
         </p>
       </div>
+
+      {/* Signed-in Account */}
+      <section className="surface-paper flex flex-col justify-between gap-4 p-6 sm:flex-row sm:items-center">
+        <div className="flex items-center gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-ink bg-warm text-ink">
+            <User className="h-4 w-4" />
+          </span>
+          <div className="min-w-0">
+            <h3 className="truncate text-sm font-bold text-ink">{user.name}</h3>
+            <p className="truncate text-xs text-espresso">{user.email}</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onLogout}
+          className="btn-secondary shrink-0 px-4 py-2 text-xs"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          <span>Log out</span>
+        </button>
+      </section>
 
       {/* Preferences with Toggle Squash */}
       <section className="surface-paper divide-y divide-muted/60 px-6 py-2">

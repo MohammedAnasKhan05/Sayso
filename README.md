@@ -2,7 +2,9 @@
 
 **Say it. We'll help you follow through.**
 
-Sayso is a voice-first AI commitment assistant that turns natural spoken conversations into tracked commitments, deadlines, and follow-ups. It transcribes speech with **Faster-Whisper**, extracts structured commitments and resolves relative dates with **Gemini**, confirms explicitly before saving, persists structured commitments in **PostgreSQL (Aiven)** (or **SQLite** locally), stores conversation logs and session context in **MongoDB Atlas**, and speaks back with real WAV audio from **Qwen3-TTS-12Hz-1.7B-CustomVoice**.
+**Live Demo:** [https://sayso-frontend-frem.onrender.com/](https://sayso-frontend-frem.onrender.com/)
+
+Sayso is a voice-first AI commitment assistant that turns natural spoken conversations into tracked commitments, deadlines, and follow-ups. It transcribes speech with **Faster-Whisper**, extracts structured commitments and resolves relative dates with **Gemini**, confirms explicitly before saving, isolates each user's data behind **JWT authentication**, persists structured commitments in **PostgreSQL (Aiven)** (or **SQLite** locally), stores conversation logs and session context in **MongoDB Atlas**, and speaks back with real WAV audio from **Qwen3-TTS-12Hz-1.7B-CustomVoice**.
 
 ---
 
@@ -58,31 +60,32 @@ flowchart LR
 │   ├── requirements.txt         # Full local dev dependencies (Whisper + Qwen3-TTS + CUDA)
 │   ├── requirements-render.txt  # Slim production dependencies (Render Free 512 MB RAM)
 │   ├── alembic.ini
-│   ├── alembic/                 # Database migrations (0001_initial_schema)
+│   ├── alembic/                 # Database migrations (0001_initial_schema, 0002_add_users_and_isolation)
 │   ├── scripts/
 │   │   └── migrate_sqlite_to_postgres.py  # Idempotent SQLite -> PostgreSQL migration script
 │   ├── app/
 │   │   ├── main.py              # FastAPI app, lifespan, CORS, router wiring
-│   │   ├── config.py            # Environment settings, DB URL/SSL normalization, HF config
+│   │   ├── config.py            # Environment settings, DB URL/SSL normalization, auth & HF config
 │   │   ├── database.py          # SQLAlchemy engine (SQLite WAL / PostgreSQL SSL + pooling)
-│   │   ├── models.py            # commitments & conversations ORM tables
-│   │   ├── schemas.py           # Pydantic REST + Gemini structured output schemas
-│   │   ├── routers/             # health, voice, conversation, commitments
+│   │   ├── models.py            # users, commitments & conversations ORM tables
+│   │   ├── schemas.py           # Pydantic REST, auth & Gemini structured output schemas
+│   │   ├── routers/             # health, auth, voice, conversation, commitments
 │   │   └── services/
+│   │       ├── auth_service.py          # scrypt password hashing + HS256 JWT auth
 │   │       ├── hf_inference_service.py  # Remote Gradio ZeroGPU HTTP client
 │   │       ├── speech_service.py        # Local faster-whisper singleton
 │   │       ├── tts_service.py           # Local Qwen3-TTS singleton
 │   │       ├── reasoning_service.py     # Gemini structured JSON reasoning + transient retries
 │   │       ├── mongodb_service.py       # Async PyMongo Atlas client (conversations & context)
-│   │       ├── commitment_service.py    # Structured CRUD + rollback safety
+│   │       ├── commitment_service.py    # User-scoped CRUD + rollback safety
 │   │       └── conversation_service.py  # Orchestration + confirmation guards
-│   └── tests/                   # 23 pytest unit & contract tests
+│   └── tests/                   # 29 pytest unit, auth isolation & contract tests
 ├── frontend/
 │   ├── package.json
 │   ├── vite.config.ts           # Dev proxy (/api -> 127.0.0.1:8000, 120s timeout)
 │   └── src/
 │       ├── App.tsx
-│       ├── lib/                 # api.ts, formatters.ts
+│       ├── lib/                 # api.ts, audio.ts, formatters.ts
 │       ├── types/
 │       └── components/          # Views, modals, waveform & ui/ primitives
 └── hf_space/                    # Standalone Hugging Face ZeroGPU Gradio Space
@@ -100,15 +103,18 @@ flowchart LR
 | Method | Path | Purpose |
 | :--- | :--- | :--- |
 | `GET` | `/api/health` | Status for DB (PostgreSQL/SQLite), MongoDB Atlas, Gemini, Whisper, and Qwen3-TTS |
-| `POST` | `/api/voice/transcribe` | Audio upload → Faster-Whisper transcript (local or remote HF Space) |
-| `POST` | `/api/conversation` | Gemini structured reasoning + guarded DB execution + MongoDB logging |
-| `GET` | `/api/conversations` | Persisted conversation history (newest first) |
-| `POST` | `/api/voice/speak` | Qwen3-TTS synthesis → `audio/wav` (supports all 9 speakers) |
-| `GET` | `/api/commitments` | List commitments (`?status=`, `?priority=`, `?search=`) |
-| `GET` | `/api/commitments/{id}` | Fetch a single commitment |
-| `PATCH` | `/api/commitments/{id}` | Update commitment fields |
-| `DELETE` | `/api/commitments/{id}` | Permanently delete a commitment |
-| `POST` | `/api/commitments/{id}/complete` | Mark a commitment as completed |
+| `POST` | `/api/auth/register` | Create a user account and return a bearer JWT |
+| `POST` | `/api/auth/login` | Authenticate user credentials and return a bearer JWT |
+| `GET` | `/api/auth/me` | Return the currently authenticated user profile |
+| `POST` | `/api/voice/transcribe` | Audio upload → Faster-Whisper transcript (auth required; local or remote HF Space) |
+| `POST` | `/api/conversation` | Gemini structured reasoning + guarded DB execution + MongoDB logging (auth required) |
+| `GET` | `/api/conversations` | Signed-in user's conversation history (newest first; auth required) |
+| `POST` | `/api/voice/speak` | Qwen3-TTS synthesis → `audio/wav` (auth required; supports all 9 speakers) |
+| `GET` | `/api/commitments` | List signed-in user's commitments (`?status=`, `?priority=`, `?search=`) |
+| `GET` | `/api/commitments/{id}` | Fetch a single owned commitment |
+| `PATCH` | `/api/commitments/{id}` | Update owned commitment fields |
+| `DELETE` | `/api/commitments/{id}` | Permanently delete an owned commitment |
+| `POST` | `/api/commitments/{id}/complete` | Mark an owned commitment as completed |
 
 ---
 
@@ -157,12 +163,13 @@ Open **http://localhost:5173**.
 1. Push this repository to GitHub (verify `.env`, `*.db*`, and `backend/backups/` are excluded).
 2. In **Render Dashboard → New → Blueprint**, select this repository (`render.yaml`).
 3. Configure these secrets on **`sayso-backend`** (`sync: false`):
+   - `AUTH_SECRET_KEY` (long random string so JWT sessions survive restarts)
    - `HF_TOKEN` (fine-grained Hugging Face **READ** token)
    - `INFERENCE_API_KEY` (matching your HF Space Secret)
    - `GEMINI_API_KEY`
    - `MONGODB_URI`
    - `DATABASE_URL` (Aiven PostgreSQL URI with SSL)
-   - `CORS_ORIGINS` (exact Render Static Site URL, e.g. `https://sayso-frontend.onrender.com`, no trailing slash)
+   - `CORS_ORIGINS` (exact Render Static Site URL, `https://sayso-frontend-frem.onrender.com`, no trailing slash)
 4. Ensure **MongoDB Atlas → Network Access** allows Render's dynamic outbound IPs (`0.0.0.0/0` with strong auth & TLS).
 5. Database schema migrations are managed explicitly via Alembic:
    ```powershell
@@ -175,7 +182,7 @@ Open **http://localhost:5173**.
 ## Running Tests & Builds
 
 ```powershell
-# Backend tests (23 tests)
+# Backend tests (29 tests)
 cd backend
 .\.venv\Scripts\python.exe -m pytest -v
 
@@ -195,4 +202,4 @@ npm run build --prefix frontend
 - **Hugging Face ZeroGPU Space:** Free authenticated accounts have a daily shared GPU quota (~3.5–5 min/day, resets 24h after first use). Whisper runs strictly on CPU (`0s` GPU quota); only Qwen3-TTS requests ZeroGPU allocation.
 - **Aiven PostgreSQL Free:** 1 GB RAM, 1 GB disk, max 20 connections (SQLAlchemy configured with `pool_size=3, max_overflow=2, pool_pre_ping=True, pool_recycle=300`, `sslmode=require`).
 - **MongoDB Atlas M0 Free:** 512 MB storage, 500 connections, pauses after 30 days of inactivity.
-- **Single-user MVP:** No user authentication/multi-tenancy; intended for demo and personal productivity use.
+- **Multi-user auth scope:** Accounts are isolated with email/password registration and HS256 JWTs; email verification and password reset flows are not included yet.

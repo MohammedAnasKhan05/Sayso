@@ -7,11 +7,13 @@ preserving identical API contracts and response schemas.
 
 import logging
 
-from fastapi import APIRouter, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
 from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
+from app.models import User
 from app.schemas import SpeakRequest, TranscriptionResponse
+from app.services.auth_service import get_current_user
 from app.services.hf_inference_service import (
     HFAuthError,
     HFInferenceError,
@@ -26,7 +28,10 @@ router = APIRouter(prefix="/api/voice", tags=["voice"])
 
 
 @router.post("/transcribe", response_model=TranscriptionResponse)
-async def transcribe_audio(file: UploadFile = File(...)) -> TranscriptionResponse:
+async def transcribe_audio(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+) -> TranscriptionResponse:
     try:
         audio_bytes = await file.read()
     except Exception as exc:
@@ -65,7 +70,10 @@ async def transcribe_audio(file: UploadFile = File(...)) -> TranscriptionRespons
 
 
 @router.post("/speak")
-async def speak_text(payload: SpeakRequest) -> Response:
+async def speak_text(
+    payload: SpeakRequest,
+    current_user: User = Depends(get_current_user),
+) -> Response:
     settings = get_settings()
     try:
         if settings.use_remote_inference:

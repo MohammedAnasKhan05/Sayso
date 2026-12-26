@@ -54,18 +54,24 @@ class PendingStateStore:
 pending_store = PendingStateStore()
 
 
-def list_conversations(db: Session, limit: int = 100) -> List[Conversation]:
+def _scope_session(user_id: int, session_id: str) -> str:
+    return f"u{user_id}:{session_id}"
+
+
+def list_conversations(db: Session, *, user_id: int, limit: int = 100) -> List[Conversation]:
     return (
         db.query(Conversation)
+        .filter(Conversation.user_id == user_id)
         .order_by(Conversation.created_at.desc(), Conversation.id.desc())
         .limit(limit)
         .all()
     )
 
 
-def _get_recent_history(db: Session, limit: int = 10) -> List[Conversation]:
+def _get_recent_history(db: Session, *, user_id: int, limit: int = 10) -> List[Conversation]:
     rows = (
         db.query(Conversation)
+        .filter(Conversation.user_id == user_id)
         .order_by(Conversation.created_at.desc(), Conversation.id.desc())
         .limit(limit)
         .all()
@@ -76,11 +82,13 @@ def _get_recent_history(db: Session, limit: int = 10) -> List[Conversation]:
 def _save_conversation_turn(
     db: Session,
     *,
+    user_id: int,
     user_message: str,
     assistant_message: str,
     intent: str,
 ) -> Optional[Conversation]:
     record = Conversation(
+        user_id=user_id,
         user_message=user_message,
         assistant_message=assistant_message,
         intent=intent,
@@ -156,7 +164,13 @@ def _format_commitments_speech(items: List[Commitment], status_filter: Optional[
     return " ".join(parts)
 
 
-def process_message(db: Session, *, message: str, session_id: str = "default") -> ConversationResponse:
+def process_message(
+    db: Session,
+    *,
+    user_id: int,
+    message: str,
+    session_id: str = "default",
+) -> ConversationResponse:
     """Run Gemini reasoning and execute DB mutations ONLY when strict safety guards pass."""
     cleaned_message = (message or "").strip()
     if not cleaned_message:
@@ -166,9 +180,10 @@ def process_message(db: Session, *, message: str, session_id: str = "default") -
             error="Empty message.",
         )
 
-    pending_before = pending_store.get(session_id)
-    history = _get_recent_history(db, limit=10)
-    all_commitments = commitment_service.list_commitments(db, sort_by="deadline")
+    scoped_session = _scope_session(user_id, session_id)
+    pending_before = pending_store.get(scoped_session)
+    history = _get_recent_history(db, user_id=user_id, limit=10)
+    all_commitments = commitment_service.list_commitments(db, user_id=user_id, sort_by="deadline")
 
     try:
         reasoning: ReasoningResult = reasoning_service.analyze(
@@ -181,6 +196,7 @@ def process_message(db: Session, *, message: str, session_id: str = "default") -
         err_text = str(exc)
         saved = _save_conversation_turn(
             db,
+            user_id=user_id,
             user_message=cleaned_message,
             assistant_message=f"I ran into an issue while processing your request. {err_text}",
             intent=IntentType.GENERAL_CONVERSATION.value,
@@ -195,13 +211,15 @@ def process_message(db: Session, *, message: str, session_id: str = "default") -
 
     response = _execute_with_guards(
         db=db,
-        session_id=session_id,
+        user_id=user_id,
+        session_id=scoped_session,
         reasoning=reasoning,
         pending_before=pending_before,
     )
 
     saved = _save_conversation_turn(
         db,
+        user_id=user_id,
         user_message=cleaned_message,
         assistant_message=response.response_text,
         intent=response.intent.value,
@@ -213,17 +231,17 @@ def process_message(db: Session, *, message: str, session_id: str = "default") -
 async def process_message_async(
     db: Session,
     *,
+    user_id: int,
     message: str,
     session_id: str = "default",
-    user_id: Optional[str] = None,
 ) -> ConversationResponse:
-    """Process a conversation turn with strict SQLite confirmation guards, then persist
-    conversation metadata & agent context to MongoDB Atlas (without bypassing SQLite guards).
+    """Process a conversation turn with strict confirmation guards, then persist
+    conversation metadata & agent context to MongoDB Atlas (scoped per user).
 
-    If MongoDB is unavailable or unconfigured, logs a warning and returns the SQLite-backed
-    response cleanly without crashing unrelated application functionality.
+    If MongoDB is unavailable or unconfigured, logs a warning and returns cleanly.
     """
-    response = process_message(db, message=message, session_id=session_id)
+    response = process_message(db, user_id=user_id, message=message, session_id=session_id)
+    scoped_session = _scope_session(user_id, session_id)
 
     related_ids: List[int] = []
     if response.commitment is not None:
@@ -242,8 +260,8 @@ async def process_message_async(
 
     try:
         await mongodb_service.log_conversation_turn(
-            session_id=session_id,
-            user_id=user_id,
+            session_id=scoped_session,
+            user_id=str(user_id),
             sqlite_conversation_id=response.conversation_id,
             user_message=(message or "").strip(),
             assistant_message=response.response_text,
@@ -252,10 +270,11 @@ async def process_message_async(
             conversation_status=conv_status,
         )
         await mongodb_service.upsert_agent_context(
-            session_id=session_id,
+            session_id=scoped_session,
             current_intent=response.intent.value,
             pending_action=response.pending_action,
             conversation_context={
+                "user_id": str(user_id),
                 "last_user_message": (message or "").strip(),
                 "last_action_executed": response.action_executed,
                 "last_action_type": response.action_type,
@@ -264,7 +283,7 @@ async def process_message_async(
             },
         )
     except Exception:
-        logger.warning("MongoDB persistence skipped for session=%s due to connection/runtime error.", session_id)
+        logger.warning("MongoDB persistence skipped for session=%s due to connection/runtime error.", scoped_session)
 
     return response
 
@@ -272,6 +291,7 @@ async def process_message_async(
 def _execute_with_guards(
     *,
     db: Session,
+    user_id: int,
     session_id: str,
     reasoning: ReasoningResult,
     pending_before: Optional[PendingAction],
@@ -320,6 +340,7 @@ def _execute_with_guards(
                         priority=merged.priority or "medium",
                         status=merged.status or "pending",
                     ),
+                    user_id=user_id,
                 )
             except CommitmentDatabaseError as exc:
                 # Keep pending draft so user can retry; NEVER pretend save succeeded
@@ -398,6 +419,7 @@ def _execute_with_guards(
         try:
             items = commitment_service.list_commitments(
                 db,
+                user_id=user_id,
                 status=status_filter,
                 priority=reasoning.list_filter_priority,
             )
@@ -425,7 +447,7 @@ def _execute_with_guards(
                 needs_clarification=True,
             )
         try:
-            updated = commitment_service.complete_commitment(db, target_id)
+            updated = commitment_service.complete_commitment(db, target_id, user_id=user_id)
         except CommitmentNotFoundError:
             return ConversationResponse(
                 intent=IntentType.COMPLETE_COMMITMENT,
@@ -474,7 +496,7 @@ def _execute_with_guards(
                 needs_clarification=True,
             )
         try:
-            updated = commitment_service.update_commitment(db, target_id, update_payload)
+            updated = commitment_service.update_commitment(db, target_id, update_payload, user_id=user_id)
         except CommitmentNotFoundError:
             return ConversationResponse(
                 intent=IntentType.UPDATE_COMMITMENT,
@@ -521,7 +543,7 @@ def _execute_with_guards(
             and pending_before.target_commitment_id == target_id
         ):
             try:
-                deleted = commitment_service.delete_commitment(db, target_id)
+                deleted = commitment_service.delete_commitment(db, target_id, user_id=user_id)
             except CommitmentNotFoundError:
                 pending_store.clear(session_id)
                 return ConversationResponse(
@@ -548,7 +570,7 @@ def _execute_with_guards(
 
         # Require confirmation before deleting
         try:
-            existing = commitment_service.get_commitment(db, target_id)
+            existing = commitment_service.get_commitment(db, target_id, user_id=user_id)
         except CommitmentNotFoundError:
             return ConversationResponse(
                 intent=IntentType.DELETE_COMMITMENT,

@@ -1,4 +1,4 @@
-"""Database operations for commitments."""
+"""Database operations for commitments (strictly isolated per user_id)."""
 
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -12,7 +12,7 @@ from app.schemas import CommitmentCreate, CommitmentUpdate
 
 
 class CommitmentNotFoundError(Exception):
-    """Raised when a commitment with the given ID does not exist."""
+    """Raised when a commitment with the given ID does not exist for this user."""
 
 
 class CommitmentDatabaseError(Exception):
@@ -26,13 +26,14 @@ def _now_utc() -> datetime:
 def list_commitments(
     db: Session,
     *,
+    user_id: int,
     status: Optional[str] = None,
     priority: Optional[str] = None,
     search: Optional[str] = None,
     sort_by: str = "deadline",
 ) -> List[Commitment]:
     try:
-        query = db.query(Commitment)
+        query = db.query(Commitment).filter(Commitment.user_id == user_id)
         if status and status.lower() != "all":
             query = query.filter(Commitment.status == status.lower())
         if priority and priority.lower() != "all":
@@ -62,9 +63,13 @@ def list_commitments(
         raise CommitmentDatabaseError(f"Failed to list commitments: {exc}") from exc
 
 
-def get_commitment(db: Session, commitment_id: int) -> Commitment:
+def get_commitment(db: Session, commitment_id: int, *, user_id: int) -> Commitment:
     try:
-        record = db.get(Commitment, commitment_id)
+        record = (
+            db.query(Commitment)
+            .filter(Commitment.id == commitment_id, Commitment.user_id == user_id)
+            .first()
+        )
     except SQLAlchemyError as exc:
         raise CommitmentDatabaseError(f"Failed to fetch commitment {commitment_id}: {exc}") from exc
     if record is None:
@@ -72,9 +77,10 @@ def get_commitment(db: Session, commitment_id: int) -> Commitment:
     return record
 
 
-def create_commitment(db: Session, data: CommitmentCreate) -> Commitment:
+def create_commitment(db: Session, data: CommitmentCreate, *, user_id: int) -> Commitment:
     now = _now_utc()
     record = Commitment(
+        user_id=user_id,
         title=data.title.strip(),
         description=(data.description or "").strip(),
         deadline=data.deadline.strip() if isinstance(data.deadline, str) and data.deadline.strip() else None,
@@ -93,8 +99,14 @@ def create_commitment(db: Session, data: CommitmentCreate) -> Commitment:
         raise CommitmentDatabaseError(f"Failed to save commitment: {exc}") from exc
 
 
-def update_commitment(db: Session, commitment_id: int, data: CommitmentUpdate) -> Commitment:
-    record = get_commitment(db, commitment_id)
+def update_commitment(
+    db: Session,
+    commitment_id: int,
+    data: CommitmentUpdate,
+    *,
+    user_id: int,
+) -> Commitment:
+    record = get_commitment(db, commitment_id, user_id=user_id)
     updates = data.model_dump(exclude_unset=True)
 
     if "title" in updates and updates["title"] is not None:
@@ -120,8 +132,8 @@ def update_commitment(db: Session, commitment_id: int, data: CommitmentUpdate) -
         raise CommitmentDatabaseError(f"Failed to update commitment {commitment_id}: {exc}") from exc
 
 
-def complete_commitment(db: Session, commitment_id: int) -> Commitment:
-    record = get_commitment(db, commitment_id)
+def complete_commitment(db: Session, commitment_id: int, *, user_id: int) -> Commitment:
+    record = get_commitment(db, commitment_id, user_id=user_id)
     record.status = "completed"
     record.updated_at = _now_utc()
     try:
@@ -134,8 +146,8 @@ def complete_commitment(db: Session, commitment_id: int) -> Commitment:
         raise CommitmentDatabaseError(f"Failed to complete commitment {commitment_id}: {exc}") from exc
 
 
-def delete_commitment(db: Session, commitment_id: int) -> Commitment:
-    record = get_commitment(db, commitment_id)
+def delete_commitment(db: Session, commitment_id: int, *, user_id: int) -> Commitment:
+    record = get_commitment(db, commitment_id, user_id=user_id)
     try:
         db.delete(record)
         db.commit()

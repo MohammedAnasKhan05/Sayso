@@ -1,5 +1,6 @@
-import { AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react'
+import { AlertCircle, AudioLines, CheckCircle2, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
+import { AuthPage } from './components/AuthPage'
 import { CommitmentList } from './components/CommitmentList'
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal'
 import { ConversationHistory } from './components/ConversationHistory'
@@ -9,15 +10,23 @@ import { SettingsView } from './components/SettingsView'
 import { Sidebar } from './components/Sidebar'
 import { SkeletonHandoff } from './components/ui/SkeletonHandoff'
 import { VoiceAssistant } from './components/VoiceAssistant'
-import { api } from './lib/api'
+import {
+  api,
+  clearAuthToken,
+  getAuthToken,
+  setAuthToken,
+  setOnUnauthorized,
+} from './lib/api'
 import {
   SUPPORTED_SPEAKERS,
   type AppSettings,
+  type AuthResponse,
   type Commitment,
   type CommitmentUpdatePayload,
   type ConversationRecord,
   type NavSection,
   type SpeakerName,
+  type UserProfile,
 } from './types'
 
 interface Toast {
@@ -58,6 +67,8 @@ function loadSettings(): AppSettings {
 }
 
 export default function App() {
+  const [user, setUser] = useState<UserProfile | null>(null)
+  const [authChecking, setAuthChecking] = useState(true)
   const [section, setSection] = useState<NavSection>('overview')
   const [settings, setSettings] = useState<AppSettings>(loadSettings)
   const [commitments, setCommitments] = useState<Commitment[]>([])
@@ -92,7 +103,32 @@ export default function App() {
     }, 3500)
   }, [])
 
+  const clearSessionState = useCallback(() => {
+    clearAuthToken()
+    setUser(null)
+    setCommitments([])
+    setConversations([])
+    setEditing(null)
+    setDeleting(null)
+    setLoadError(null)
+    setSection('overview')
+    setLoading(false)
+  }, [])
+
+  const handleLogout = useCallback(() => {
+    clearSessionState()
+    showToast('success', 'You have been logged out.')
+  }, [clearSessionState, showToast])
+
+  useEffect(() => {
+    setOnUnauthorized(() => {
+      clearSessionState()
+    })
+    return () => setOnUnauthorized(null)
+  }, [clearSessionState])
+
   const refreshAll = useCallback(async () => {
+    if (!getAuthToken()) return
     try {
       const [items, hist] = await Promise.all([
         api.getCommitments(),
@@ -113,8 +149,48 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    void refreshAll()
-  }, [refreshAll])
+    let active = true
+    const token = getAuthToken()
+    if (!token) {
+      setAuthChecking(false)
+      setLoading(false)
+      return
+    }
+    api
+      .getMe()
+      .then(async (profile) => {
+        if (!active) return
+        setUser(profile)
+        setLoading(true)
+        await refreshAll()
+      })
+      .catch(() => {
+        if (!active) return
+        clearSessionState()
+      })
+      .finally(() => {
+        if (active) setAuthChecking(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [clearSessionState, refreshAll])
+
+  const handleAuthenticated = useCallback(
+    (auth: AuthResponse) => {
+      setAuthToken(auth.access_token)
+      setCommitments([])
+      setConversations([])
+      setEditing(null)
+      setDeleting(null)
+      setLoadError(null)
+      setSection('overview')
+      setUser(auth.user)
+      setLoading(true)
+      void refreshAll()
+    },
+    [refreshAll],
+  )
 
   const handleComplete = async (id: number) => {
     try {
@@ -161,6 +237,21 @@ export default function App() {
     showToast('success', `Deleted "${result.title}".`)
   }
 
+  if (authChecking) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-cream text-ink">
+        <span className="flex h-11 w-11 items-center justify-center rounded-control border border-ink bg-ink text-accent">
+          <AudioLines className="h-5 w-5 animate-pulse" />
+        </span>
+        <p className="text-xs font-semibold text-espresso">Checking your session...</p>
+      </div>
+    )
+  }
+
+  if (!user) {
+    return <AuthPage onAuthenticated={handleAuthenticated} />
+  }
+
   const pendingCount = commitments.filter((c) => c.status === 'pending').length
   const completedCount = commitments.filter((c) => c.status === 'completed').length
 
@@ -177,6 +268,8 @@ export default function App() {
           setSection(c.status === 'completed' ? 'completed' : 'commitments')
           setEditing(c)
         }}
+        user={user}
+        onLogout={handleLogout}
       />
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:px-8 lg:py-10">
@@ -209,6 +302,8 @@ export default function App() {
 
           {section === 'voice' && (
             <VoiceAssistant
+              key={user.id}
+              userId={user.id}
               speaker={settings.speaker}
               onSpeakerChange={(speaker) => updateSettings({ speaker })}
               autoPlayVoice={settings.autoPlayVoice}
@@ -248,7 +343,12 @@ export default function App() {
           )}
 
           {section === 'settings' && (
-            <SettingsView settings={settings} onChange={updateSettings} />
+            <SettingsView
+              settings={settings}
+              onChange={updateSettings}
+              user={user}
+              onLogout={handleLogout}
+            />
           )}
         </SkeletonHandoff>
       </main>

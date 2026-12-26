@@ -1,6 +1,6 @@
-import { AudioLines, Menu, X } from 'lucide-react'
+import { AudioLines, LogOut, Menu, X } from 'lucide-react'
 import { useState } from 'react'
-import type { Commitment, ConversationRecord, NavSection } from '../types'
+import type { Commitment, ConversationRecord, NavSection, UserProfile } from '../types'
 import { SearchExpand } from './ui/SearchExpand'
 import { TabPillGlide } from './ui/TabPillGlide'
 
@@ -12,6 +12,8 @@ interface SidebarProps {
   commitments: Commitment[]
   conversations: ConversationRecord[]
   onSelectCommitment: (commitment: Commitment) => void
+  user: UserProfile
+  onLogout: () => void
 }
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string }> = [
@@ -35,6 +37,8 @@ export function Sidebar({
   commitments,
   conversations,
   onSelectCommitment,
+  user,
+  onLogout,
 }: SidebarProps) {
   const [mobileOpen, setMobileOpen] = useState(false)
 
@@ -42,6 +46,8 @@ export function Sidebar({
     onSelect(section)
     setMobileOpen(false)
   }
+
+  const userInitial = (user.name || user.email || 'U').trim().charAt(0).toUpperCase()
 
   return (
     <header className="sticky top-0 z-30 border-b border-muted bg-cream/95 backdrop-blur-sm">
@@ -80,7 +86,7 @@ export function Sidebar({
           />
         </div>
 
-        {/* Right Controls: Expanding Search + Mobile Drawer Trigger */}
+        {/* Right Controls: Expanding Search + User/Logout + Mobile Drawer Trigger */}
         <div className="flex items-center gap-2">
           <SearchExpand
             commitments={commitments}
@@ -88,6 +94,27 @@ export function Sidebar({
             onNavigate={handleSelect}
             onSelectCommitment={onSelectCommitment}
           />
+          <button
+            type="button"
+            onClick={() => handleSelect('settings')}
+            className="hidden h-10 items-center gap-2 rounded-full border border-muted bg-paper pl-1.5 pr-3 text-xs font-semibold text-ink transition-colors hover:border-ink sm:inline-flex"
+            title={user.email}
+            aria-label={`Signed in as ${user.name}`}
+          >
+            <span className="flex h-7 w-7 items-center justify-center rounded-full border border-ink bg-warm text-[11px] font-black text-ink">
+              {userInitial}
+            </span>
+            <span className="max-w-[96px] truncate">{user.name}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="hidden h-10 w-10 items-center justify-center rounded-full border border-muted bg-paper text-espresso transition-colors hover:border-ink hover:bg-warm/60 hover:text-ink sm:inline-flex"
+            title="Log out"
+            aria-label="Log out"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
           <button
             type="button"
             onClick={() => setMobileOpen((v) => !v)}
@@ -106,6 +133,28 @@ export function Sidebar({
           aria-label="Mobile navigation"
           className="border-t border-muted bg-paper px-4 py-3 lg:hidden"
         >
+          <div className="mb-3 flex items-center justify-between gap-3 rounded-control border border-muted bg-cream px-3 py-2">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-ink bg-warm text-[11px] font-black text-ink">
+                {userInitial}
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-xs font-bold text-ink">{user.name}</p>
+                <p className="truncate text-[11px] text-espresso">{user.email}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false)
+                onLogout()
+              }}
+              className="btn-secondary shrink-0 px-2.5 py-1.5 text-[11px]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Log out</span>
+            </button>
+          </div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {NAV_ITEMS.map((item) => {
               const isActive = active === item.id

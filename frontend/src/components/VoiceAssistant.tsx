@@ -19,6 +19,11 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api } from '../lib/api'
+import {
+  convertAudioBlobToWav16k,
+  startPcmFallbackCapture,
+  type PcmCaptureHandle,
+} from '../lib/audio'
 import { formatDeadline, intentBadgeMeta, priorityBadgeClasses } from '../lib/formatters'
 import {
   SUPPORTED_SPEAKERS,
@@ -32,6 +37,7 @@ import { OriginMenu } from './ui/OriginMenu'
 import { ProgressButton } from './ui/ProgressButton'
 
 interface VoiceAssistantProps {
+  userId: number
   speaker: SpeakerName
   onSpeakerChange: (speaker: SpeakerName) => void
   autoPlayVoice: boolean
@@ -53,6 +59,7 @@ const EXAMPLE_PROMPTS = [
 ]
 
 export function VoiceAssistant({
+  userId,
   speaker,
   onSpeakerChange,
   autoPlayVoice,
@@ -69,9 +76,21 @@ export function VoiceAssistant({
   const [audioUrl, setAudioUrl] = useState<string | null>(null)
   const [isPlayingAudio, setIsPlayingAudio] = useState(false)
   const [textInput, setTextInput] = useState('')
-  const [sessionId] = useState(() => `session-${Math.random().toString(36).slice(2, 9)}`)
+  const [sessionId, setSessionId] = useState(
+    () => `user-${userId}-${Math.random().toString(36).slice(2, 9)}`,
+  )
+
+  useEffect(() => {
+    setSessionId(`user-${userId}-${Math.random().toString(36).slice(2, 9)}`)
+    setTranscript('')
+    setLastResponse(null)
+    setPendingAction(null)
+    setError(null)
+    setTtsWarning(null)
+  }, [userId])
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const pcmCaptureRef = useRef<PcmCaptureHandle | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const timerRef = useRef<number | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -82,6 +101,10 @@ export function VoiceAssistant({
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current)
       timerRef.current = null
+    }
+    if (pcmCaptureRef.current) {
+      pcmCaptureRef.current.dispose()
+      pcmCaptureRef.current = null
     }
     if (activeStreamRef.current) {
       activeStreamRef.current.getTracks().forEach((t) => t.stop())
@@ -213,6 +236,10 @@ export function VoiceAssistant({
         ? new MediaRecorder(mediaStream, { mimeType })
         : new MediaRecorder(mediaStream)
 
+      // Parallel silent PCM capture acts as a clean 16 kHz WAV fallback if
+      // MediaRecorder produces an incomplete WebM/Opus container on Windows.
+      pcmCaptureRef.current = startPcmFallbackCapture(mediaStream)
+
       recorder.ondataavailable = (event) => {
         if (event.data && event.data.size > 0) {
           chunksRef.current.push(event.data)
@@ -220,12 +247,39 @@ export function VoiceAssistant({
       }
 
       recorder.onstop = async () => {
+        const pcmWav = pcmCaptureRef.current?.stopAndBuildWav() ?? null
+        pcmCaptureRef.current = null
+        mediaRecorderRef.current = null
         cleanupRecordingStream()
-        const blobType = recorder.mimeType || 'audio/webm'
-        const ext = blobType.includes('ogg') ? 'ogg' : blobType.includes('mp4') ? 'm4a' : 'webm'
-        const audioBlob = new Blob(chunksRef.current, { type: blobType })
 
-        if (audioBlob.size < 128) {
+        const blobType = recorder.mimeType || 'audio/webm'
+        const rawExt = blobType.includes('ogg') ? 'ogg' : blobType.includes('mp4') ? 'm4a' : 'webm'
+        const rawBlob = new Blob(chunksRef.current, { type: blobType })
+        chunksRef.current = []
+
+        let uploadBlob: Blob | null = null
+        let uploadFilename = 'recording.wav'
+
+        if (rawBlob.size >= 128) {
+          try {
+            uploadBlob = await convertAudioBlobToWav16k(rawBlob)
+            uploadFilename = 'recording.wav'
+          } catch {
+            // MediaRecorder output couldn't be decoded by the browser; use clean PCM WAV fallback.
+            if (pcmWav && pcmWav.size >= 128) {
+              uploadBlob = pcmWav
+              uploadFilename = 'recording.wav'
+            } else {
+              uploadBlob = rawBlob
+              uploadFilename = `recording.${rawExt}`
+            }
+          }
+        } else if (pcmWav && pcmWav.size >= 128) {
+          uploadBlob = pcmWav
+          uploadFilename = 'recording.wav'
+        }
+
+        if (!uploadBlob || uploadBlob.size < 128) {
           setError('Recording was too short. Please try speaking again.')
           setStage('idle')
           return
@@ -233,7 +287,7 @@ export function VoiceAssistant({
 
         setStage('transcribing')
         try {
-          const result = await api.transcribeAudio(audioBlob, `recording.${ext}`)
+          const result = await api.transcribeAudio(uploadBlob, uploadFilename)
           if (!result.text?.trim()) {
             setError('No speech was recognized. Please try speaking clearly.')
             setStage('idle')
@@ -247,7 +301,8 @@ export function VoiceAssistant({
       }
 
       mediaRecorderRef.current = recorder
-      recorder.start(200)
+      // Call start() without a timeslice so the browser emits one complete container on stop().
+      recorder.start()
       setRecordingSeconds(0)
       setStage('recording')
       timerRef.current = window.setInterval(() => {
